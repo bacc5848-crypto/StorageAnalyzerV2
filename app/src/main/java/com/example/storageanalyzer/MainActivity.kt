@@ -5,6 +5,8 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.AppOpsManager
 import android.app.usage.StorageStatsManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -13,6 +15,7 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.*
 import android.os.storage.StorageManager
+import android.provider.DocumentsContract
 import android.provider.Settings
 import android.text.TextUtils
 import android.view.Gravity
@@ -40,7 +43,7 @@ class AppInfo(val label: String, val pkg: String, val size: Long, val time: Long
 class MainActivity : Activity() {
     enum class Tab(val title: String) {
         OVERVIEW("Overview"), CATEGORIES("Categories"), APPS("Apps"),
-        FOLDERS("Folders"), FILES("Files"), SHIZUKU("Shizuku")
+        FOLDERS("Folders"), FILES("Files"), SHIZUKU("Shizuku"), ABOUT("About")
     }
     enum class SortKey(val label: String) { SIZE("Size"), NAME("Name"), DATE("Date") }
 
@@ -49,6 +52,7 @@ class MainActivity : Activity() {
     private lateinit var tabsRow: LinearLayout
     private lateinit var bar: LinearLayout
     private lateinit var barText: TextView
+    private lateinit var locBtn: TextView
     private lateinit var shz: ShizukuManager
     private val handler = Handler(Looper.getMainLooper())
 
@@ -113,6 +117,8 @@ class MainActivity : Activity() {
         barText = tv("", 14f, Pal.text, true)
         bar.addView(barText, LinearLayout.LayoutParams(0, -2, 1f))
         bar.addView(pill("Cancel", Pal.card) { selected.clear(); render() })
+        locBtn = pill("📂 Location", Pal.card2) { selected.firstOrNull()?.let { openLocation(it) } }
+        bar.addView(locBtn)
         bar.addView(pill("🗑 Delete", Pal.bad) { confirmDelete() })
         root.addView(bar)
         setContentView(root)
@@ -307,6 +313,7 @@ class MainActivity : Activity() {
                 render(true)
             })
         }
+        if (tab == Tab.ABOUT) { aboutTab(); updateBar(); return }
         if (!hasStorageAccess()) {
             card {
                 addView(tv("Allow access to all files so the app can measure every folder.", 14f, Pal.text, false))
@@ -329,6 +336,7 @@ class MainActivity : Activity() {
             Tab.FOLDERS -> folders()
             Tab.FILES -> filesTab()
             Tab.SHIZUKU -> shizukuSection()
+            Tab.ABOUT -> aboutTab()
         }
         updateBar()
         if (!top) scroll.post { scroll.scrollTo(0, y) }
@@ -337,6 +345,7 @@ class MainActivity : Activity() {
     private fun updateBar() {
         if (selected.isEmpty()) { bar.visibility = View.GONE; return }
         bar.visibility = View.VISIBLE
+        locBtn.visibility = if (selected.size == 1) View.VISIBLE else View.GONE
         barText.text = "${selected.size} selected • ${fmtSize(selected.sumOf { it.size })}"
     }
 
@@ -549,9 +558,10 @@ class MainActivity : Activity() {
         card {
             addView(tv(cur.path, 12f, Pal.sub, false))
             addView(tv("${cur.children.size} items  •  ${fmtSize(cur.size)}", 16f, Pal.text, true))
-            if (stack.size > 1) {
-                addView(chip("⬆ Up", false) { stack.removeLast(); render(true) }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(8) })
-            }
+            val actions = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+            if (stack.size > 1) actions.addView(chip("⬆ Up", false) { stack.removeLast(); render(true) })
+            actions.addView(chip("📂 Open in file manager", false) { openLocation(cur) })
+            addView(actions, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(8) })
         }
         val items = cur.children.filter { it.size > 0 }.sortedByDescending { it.size }.take(24)
             .mapIndexed { i, n -> TreemapView.Item((if (n.isDir) "📁 " else "") + n.name, fmtSize(n.size), n.size, Pal.at(i), n) }
@@ -656,6 +666,51 @@ class MainActivity : Activity() {
             val k = keys[it]
             if (k == sortKey) sortAsc = !sortAsc else { sortKey = k; sortAsc = (k == SortKey.NAME) }
             render()
+        }
+    }
+
+    // ---------------- open location + about ----------------
+    private fun openLocation(n: Node) {
+        val base = Environment.getExternalStorageDirectory().absolutePath
+        val dir = if (n.isDir) n.path else (File(n.path).parent ?: n.path)
+        if (dir.startsWith(base)) {
+            val docId = "primary:" + dir.removePrefix(base).trimStart('/')
+            val uri = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", docId)
+            val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, DocumentsContract.Document.MIME_TYPE_DIR)
+            try { startActivity(i); return } catch (e: Exception) { }
+        }
+        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("path", dir))
+        toast("Couldn't open a file manager. Path copied:\n$dir")
+    }
+
+    private fun aboutTab() {
+        val ver = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { "" }
+        card {
+            gravity = Gravity.CENTER_HORIZONTAL
+            val d = DonutView(context)
+            d.data = listOf(Triple("a", 140L, Pal.series[0]), Triple("b", 90L, Pal.series[1]), Triple("c", 70L, Pal.series[2]), Triple("d", 60L, Pal.series[3]))
+            d.play(1200)
+            addView(d, LinearLayout.LayoutParams(dp(130), dp(130)))
+            addView(tv("Storage Analyzer", 22f, Pal.text, true).apply { gravity = Gravity.CENTER; setPadding(0, dp(10), 0, 0) })
+            addView(tv("Version $ver", 12f, Pal.sub, false).apply { gravity = Gravity.CENTER })
+            addView(tv("Built by Saqib Pmt\nwith help of Claude", 16f, Pal.accent, true).apply { gravity = Gravity.CENTER; setPadding(0, dp(14), 0, dp(6)) })
+            addView(tv("Find what is using your storage, then clean it up.", 13f, Pal.sub, false).apply { gravity = Gravity.CENTER })
+        }
+        card {
+            addView(tv("What it can do", 15f, Pal.text, true))
+            listOf(
+                "Scan all folders and file types",
+                "Sort by size, name or date",
+                "Select and delete files",
+                "Open a file's folder in your file manager",
+                "Per-app sizes, cache and uninstall",
+                "Hidden Android/data folders via Shizuku"
+            ).forEach { addView(tv("•  $it", 13f, Pal.sub, false).apply { setPadding(0, dp(4), 0, 0) }) }
+        }
+        card {
+            addView(tv("Privacy", 15f, Pal.text, true))
+            addView(tv("This app has no internet permission. Nothing leaves your phone.", 13f, Pal.sub, false).apply { setPadding(0, dp(4), 0, 0) })
         }
     }
 
